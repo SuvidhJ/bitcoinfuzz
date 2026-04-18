@@ -1,0 +1,78 @@
+PR Review Problems Report
+=========================
+
+Scope
+-----
+- Branch reviewed: issue-105-288-wip
+- Compared against: upstream/v2
+- Focused issues: #105 and #288
+- Goal: list problems that can cause PR errors, regressions, or likely reviewer rejection.
+
+High-Confidence Problems
+------------------------
+
+1) run_tests.sh can report success even when all test cases fail to execute.
+- Evidence: run_tests.sh:2, run_tests.sh:19, run_tests.sh:20, run_tests.sh:34
+- What happens: each docker run exit code is captured and printed, but never enforced as a failure condition.
+- Reproduction seen during review: all cases printed EXIT=127, while script exit was still 0.
+- Why this is a PR problem: gives false confidence that issue #288 regressions are covered.
+- Fix direction: fail script if any case has non-zero EXIT or MISMATCH_LINES > 0.
+
+2) NBitcoin bridge uses mixed unmanaged alloc/free APIs in touched file.
+- Evidence: modules/nbitcoin/NBitcoin/NBitcoinBridge.cs:275, :284, :287, :361, :368
+- What happens: StringToCoTaskMemUTF8 allocations are freed via FreeHGlobal in nbitcoin_free_c_string.
+- Why this is a PR problem: can trigger heap corruption or invalid-free behavior depending on runtime/platform.
+- Fix direction: use one allocator family consistently (all HGlobal or all CoTaskMem) and matching free.
+
+3) The #288 fix uses regex-based raw(...) extraction, which is parser-divergence risk.
+- Evidence: modules/nbitcoin/NBitcoin/NBitcoinBridge.cs:14, :178, :189, :203, :205
+- What happens: raw scripts are pre-validated by regex and Script.ToOps traversal before OutputDescriptor.Parse.
+- Why this is a PR problem: descriptor grammar behavior can diverge from Bitcoin Core if regex interpretation differs on edge forms.
+- Fix direction: add targeted regression tests for the reported cases and nearby edge cases; keep parser behavior aligned to Core acceptance/rejection matrix.
+
+4) Warm-up logic disables LSan around runtime startup in module constructor.
+- Evidence: modules/nbitcoin/module.cpp:14, :16, :19, :30
+- What happens: __lsan_disable/__lsan_enable wraps nbitcoin_descriptor_parse("") during startup warm-up.
+- Why this is a PR problem: can hide startup memory issues if suppression scope is broader than intended.
+- Fix direction: tighten warm-up/suppression strategy and verify that only known false positives are suppressed.
+
+Issue #105 Coverage Gaps (PR Quality Risks)
+-------------------------------------------
+
+5) No CI verification step proves override refs are actually applied in generated manifests.
+- Evidence: scripts/generate_rust_workspace_manifest.py exists and Makefiles use it, but workflow has no explicit assertion of applied rev for #105 paths.
+- Why this is a PR problem: regressions can slip in silently (override env set but patch not applied).
+- Fix direction: add a small CI smoke check that builds with an override and asserts expected rev appears in generated build/Cargo.toml.
+
+6) compose-vs-CI target drift remains unresolved in workflow matrix.
+- Evidence compose targets: docker-compose.yml:168 (addrv2), docker-compose.yml:182 (transaction_eval)
+- Evidence workflow target list: .github/workflows/workflow.yml:133-240 (27 targets; addrv2 and transaction_eval absent)
+- Why this is a PR problem: coverage mismatch weakens confidence for differential behavior changes.
+- Fix direction: include both targets in CI matrix or document intentional exclusion with rationale.
+
+PR Hygiene / Review Friction
+----------------------------
+
+7) PR includes large unrelated narrative files that are not required to fix #105/#288.
+- Evidence: ADDITIONAL.md, changes.md
+- Why this is a PR problem: high review noise and likely request to split into separate PR or drop entirely.
+- Fix direction: remove unrelated docs from this PR, keep only issue-focused changes.
+
+8) New run_tests.sh currently depends on local docker/image setup and is not integrated into CI.
+- Evidence: run_tests.sh:20
+- Why this is a PR problem: manual script can pass deceptively and does not gate regressions automatically.
+- Fix direction: either wire a deterministic subset into CI or make script fail hard on environment/test errors.
+
+Recommended Fix Order
+---------------------
+1. Fix allocator mismatch in NBitcoinBridge.cs.
+2. Make run_tests.sh fail on command/test mismatch failures.
+3. Add deterministic regression checks for #288 edge descriptors.
+4. Add CI smoke assertion for #105 override manifest generation.
+5. Trim unrelated files (ADDITIONAL.md, changes.md) from this PR.
+6. Address/justify compose-vs-CI target drift.
+
+Notes
+-----
+- This report is PR-focused (not a full-repo bug inventory).
+- Items above are ordered by likely impact on correctness/review acceptance.
