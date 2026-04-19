@@ -1,6 +1,5 @@
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Text.RegularExpressions;
 using NBitcoin.DataEncoders;
 using NBitcoin.Scripting;
 using NBitcoin.Secp256k1;
@@ -11,11 +10,6 @@ namespace NBitcoin.CppBridge;
 
 public static class Bridge
 {
-    private static readonly Regex RawDescriptorRegex = new(
-        @"\braw\(([^)]*)\)",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant
-    );
-
     [UnmanagedCallersOnly(EntryPoint = "nbitcoin_psbt_parse")]
     public static IntPtr PsbtParse(IntPtr dataPtr, UIntPtr len)
     {
@@ -34,7 +28,7 @@ public static class Bridge
             var tx = psbt.GetGlobalTransaction();
             if (tx == null)
             {
-                return Marshal.StringToHGlobalAnsi("");
+                return Marshal.StringToCoTaskMemUTF8("");
             }
 
             var result = new StringBuilder();
@@ -75,11 +69,11 @@ public static class Bridge
                 result.Append($"out{i}script={scriptHex};");
             }
 
-            return Marshal.StringToHGlobalAnsi(result.ToString());
+            return Marshal.StringToCoTaskMemUTF8(result.ToString());
         }
         catch
         {
-            return Marshal.StringToHGlobalAnsi("");
+            return Marshal.StringToCoTaskMemUTF8("");
         }
     }
 
@@ -186,7 +180,8 @@ public static class Bridge
 
         try
         {
-            if (!ValidateRawDescriptorScripts(descriptorString))
+            if (TryExtractTopLevelRawHex(descriptorString, out string rawHex) &&
+                !ValidateRawDescriptorScript(rawHex))
             {
                 return false;
             }
@@ -200,42 +195,59 @@ public static class Bridge
         }
     }
 
-    private static bool ValidateRawDescriptorScripts(string descriptor)
+    private static bool TryExtractTopLevelRawHex(string descriptor, out string rawHex)
     {
-        foreach (Match match in RawDescriptorRegex.Matches(descriptor))
+        rawHex = "";
+
+        string candidate = descriptor.Trim();
+        if (!candidate.StartsWith("raw(", StringComparison.Ordinal))
         {
-            if (!match.Success || match.Groups.Count < 2)
-            {
-                continue;
-            }
+            return false;
+        }
 
-            string rawHex = match.Groups[1].Value;
-            if ((rawHex.Length & 1) != 0)
-            {
-                return false;
-            }
+        int closeIndex = candidate.IndexOf(')');
+        if (closeIndex <= 4)
+        {
+            return false;
+        }
 
-            byte[] scriptBytes;
-            try
-            {
-                scriptBytes = Encoders.Hex.DecodeData(rawHex);
-            }
-            catch
-            {
-                return false;
-            }
+        string suffix = candidate[(closeIndex + 1)..];
+        if (suffix.Length > 0 && !suffix.StartsWith("#", StringComparison.Ordinal))
+        {
+            return false;
+        }
 
-            try
+        rawHex = candidate[4..closeIndex];
+        return true;
+    }
+
+    private static bool ValidateRawDescriptorScript(string rawHex)
+    {
+        if ((rawHex.Length & 1) != 0)
+        {
+            return false;
+        }
+
+        byte[] scriptBytes;
+        try
+        {
+            scriptBytes = Encoders.Hex.DecodeData(rawHex);
+        }
+        catch
+        {
+            return false;
+        }
+
+        try
+        {
+            // Traverse all opcodes to force pushdata structure validation.
+            foreach (var _ in new Script(scriptBytes).ToOps())
             {
-                // Traverse all opcodes to force pushdata structure validation.
-                foreach (var _ in new Script(scriptBytes).ToOps())
-                {
-                }
             }
-            catch
-            {
-                return false;
-            }
+        }
+        catch
+        {
+            return false;
         }
 
         return true;
@@ -265,7 +277,7 @@ public static class Bridge
         var seed = new byte[(int)len];
         Marshal.Copy(dataPtr, seed, 0, (int)len);
         ExtKey sk = ExtKey.CreateFromSeed(seed);
-        IntPtr strPtr = Marshal.StringToHGlobalAnsi(sk.GetWif(Network.Main).ToString());
+        IntPtr strPtr = Marshal.StringToCoTaskMemUTF8(sk.GetWif(Network.Main).ToString());
         return strPtr;
     }
 
@@ -354,7 +366,7 @@ public static class Bridge
             byte[] sigBytes = sig.SchnorrSignature.ToBytes();
             string hexSignature = Hex(sigBytes);
 
-            return Marshal.StringToHGlobalAnsi(hexSignature);
+            return Marshal.StringToCoTaskMemUTF8(hexSignature);
         }
         catch
         {
@@ -365,6 +377,6 @@ public static class Bridge
     [UnmanagedCallersOnly(EntryPoint = "nbitcoin_free_c_string")]
     public static void FreeString(IntPtr ptr)
     {
-        if (ptr != IntPtr.Zero) Marshal.FreeHGlobal(ptr);
+        if (ptr != IntPtr.Zero) Marshal.FreeCoTaskMem(ptr);
     }
 }

@@ -186,3 +186,21 @@ make -C modules/rustbitcoin cargo
 
 > [!NOTE]
 > Compatibility aliases COMMIT and PR are also supported for each module Makefile. If both module-specific variables and aliases are present, module-specific variables take precedence.
+
+## Deterministic Descriptor Parity Probe (#288)
+
+Use `run_tests.sh` to run targeted descriptor parity checks (Bitcoin Core vs NBitcoin) for malformed `raw(...)` edge cases.
+
+```bash
+# Local binary mode (used in CI descriptor-regression job)
+RUN_MODE=local BITCOINFUZZ_BIN=./bitcoinfuzz bash ./run_tests.sh
+
+# Docker image mode
+RUN_MODE=docker IMAGE=bitcoinfuzz:descriptor_parse bash ./run_tests.sh
+
+# Windows Git Bash mode (recommended to avoid docker wrapper/path issues)
+RUN_MODE=docker IMAGE=bitcoinfuzz:descriptor_parse \
+DOCKER_BIN=docker.exe \
+WORK_ROOT="$PWD/temp_issue_288/descriptor_cases" \
+bash ./run_tests.sh
+```

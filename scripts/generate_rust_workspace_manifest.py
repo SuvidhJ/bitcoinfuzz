@@ -10,6 +10,7 @@ import argparse
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
+import re
 import sys
 from typing import Any, Iterable
 
@@ -89,33 +90,59 @@ def resolve_root_urls(
     return list(OrderedDict((url, None) for url in root_urls.values()).keys())
 
 
-def generate_manifest_text(
-    workspace_member: str,
+def resolve_dep_keys_for_roots(
     deps: list[GitDependency],
     patch_roots: list[str],
+) -> list[str]:
+    dep_keys: OrderedDict[str, None] = OrderedDict()
+
+    for root in patch_roots:
+        matches = [d for d in deps if d.dep_key == root or d.package == root]
+        if not matches:
+            raise ValueError(
+                f"Could not resolve patch root '{root}' from Cargo manifest dependencies"
+            )
+
+        for dep in matches:
+            dep_keys[dep.dep_key] = None
+
+    return list(dep_keys.keys())
+
+
+def rewrite_manifest_git_refs(
+    manifest_path: Path,
+    dep_keys: list[str],
     resolved_ref: str,
+) -> None:
+    content = manifest_path.read_text(encoding="utf-8")
+
+    for dep_key in dep_keys:
+        pattern = re.compile(
+            rf'^(\s*{re.escape(dep_key)}\s*=\s*\{{[^\n]*\brev\s*=\s*")([^"]+)("[^\n]*\}}\s*)$',
+            re.MULTILINE,
+        )
+
+        def _replace(match: re.Match[str]) -> str:
+            return f"{match.group(1)}{resolved_ref}{match.group(3)}"
+
+        updated, count = pattern.subn(_replace, content, count=1)
+        if count == 0:
+            raise ValueError(
+                f"Could not rewrite git rev for dependency key '{dep_key}' in {manifest_path}"
+            )
+        content = updated
+
+    write_if_changed(manifest_path, content)
+
+
+def generate_manifest_text(
+    workspace_member: str,
 ) -> str:
     lines: list[str] = [
         "[workspace]",
         'resolver = "2"',
         f'members = ["{workspace_member}"]',
     ]
-
-    if resolved_ref:
-        if not patch_roots:
-            raise ValueError("At least one --patch-root is required when --resolved-ref is set")
-
-        root_urls = resolve_root_urls(deps, patch_roots)
-
-        for url in root_urls:
-            packages = sorted({d.package for d in deps if d.git_url == url})
-            if not packages:
-                raise ValueError(f"No packages found to patch for git URL {url}")
-
-            lines.append("")
-            lines.append(f'[patch."{url}"]')
-            for package in packages:
-                lines.append(f'{package} = {{ git = "{url}", rev = "{resolved_ref}" }}')
 
     return "\n".join(lines) + "\n"
 
@@ -162,11 +189,17 @@ def main() -> int:
 
     try:
         deps = collect_git_dependencies(source_manifest)
+        resolved_ref = args.resolved_ref.strip()
+        if resolved_ref:
+            if not args.patch_root:
+                raise ValueError(
+                    "At least one --patch-root is required when --resolved-ref is set"
+                )
+            dep_keys = resolve_dep_keys_for_roots(deps, args.patch_root)
+            rewrite_manifest_git_refs(source_manifest_path, dep_keys, resolved_ref)
+
         manifest_text = generate_manifest_text(
             workspace_member=args.workspace_member,
-            deps=deps,
-            patch_roots=args.patch_root,
-            resolved_ref=args.resolved_ref.strip(),
         )
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

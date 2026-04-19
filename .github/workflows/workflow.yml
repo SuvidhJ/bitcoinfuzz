@@ -75,6 +75,38 @@ jobs:
           pip install -r modules/pycoin/requirements.txt
           pip install mako
 
+      - name: Verify Rust override ref plumbing
+        run: |
+          make -C modules/rustbitcoin -pn RUST_BITCOIN_PR=123 | grep -q '^RUST_BITCOIN_RESOLVED_REF := refs/pull/123/head$'
+          make -C modules/rustbitcoin -pn COMMIT=deadbeef | grep -q '^RUST_BITCOIN_RESOLVED_REF := deadbeef$'
+          make -C modules/rustbitcoin -pn RUST_BITCOIN_REF=abcdef COMMIT=deadbeef | grep -q '^RUST_BITCOIN_RESOLVED_REF := abcdef$'
+          make -C modules/rustminiscript -pn RUST_MINISCRIPT_PR=456 | grep -q '^RUST_MINISCRIPT_RESOLVED_REF := refs/pull/456/head$'
+          make -C modules/rustminiscript -pn PR=456 | grep -q '^RUST_MINISCRIPT_RESOLVED_REF := refs/pull/456/head$'
+          make -C modules/rustminiscript -pn RUST_MINISCRIPT_REF=fedcba PR=456 | grep -q '^RUST_MINISCRIPT_RESOLVED_REF := fedcba$'
+
+          rb_tmp_dir=$(mktemp -d)
+          cp modules/rustbitcoin/rust_bitcoin_lib/Cargo.toml "$rb_tmp_dir/Cargo.toml"
+          python3 scripts/generate_rust_workspace_manifest.py \
+            --source-manifest "$rb_tmp_dir/Cargo.toml" \
+            --workspace-member rust_bitcoin_lib \
+            --output /tmp/rustbitcoin.override.Cargo.toml \
+            --resolved-ref override-ref-smoke \
+            --patch-root bitcoin \
+            --patch-root p2p
+          grep -q 'rev = "override-ref-smoke"' "$rb_tmp_dir/Cargo.toml"
+          ! grep -q '^\[patch\.' /tmp/rustbitcoin.override.Cargo.toml
+
+          rms_tmp_dir=$(mktemp -d)
+          cp modules/rustminiscript/rust_miniscript_lib/Cargo.toml "$rms_tmp_dir/Cargo.toml"
+          python3 scripts/generate_rust_workspace_manifest.py \
+            --source-manifest "$rms_tmp_dir/Cargo.toml" \
+            --workspace-member rust_miniscript_lib \
+            --output /tmp/rustminiscript.override.Cargo.toml \
+            --resolved-ref override-ref-smoke \
+            --patch-root miniscript
+          grep -q 'rev = "override-ref-smoke"' "$rms_tmp_dir/Cargo.toml"
+          ! grep -q '^\[patch\.' /tmp/rustminiscript.override.Cargo.toml
+
       - name: Build Modules
         timeout-minutes: 40
         run: |
@@ -120,7 +152,26 @@ jobs:
             NBitcoinSecp256k1.CppBridge.so
             build.env
             external/secp256k1/include/secp256k1.h
-          key: bitcoinfuzz-build-${{ matrix.os }}-${{ github.sha }}-${{ github.run_id }}
+          key: bitcoinfuzz-build-${{ runner.os }}-${{ github.sha }}-${{ github.run_id }}
+
+  descriptor-regression:
+    needs: build
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-test-env
+        with:
+          os: ${{ runner.os }}
+          github-sha: ${{ github.sha }}
+          github-run-id: ${{ github.run_id }}
+
+      - name: Deterministic descriptor parity checks
+        timeout-minutes: 5
+        run: |
+          RUN_MODE=local BITCOINFUZZ_BIN=./bitcoinfuzz bash ./run_tests.sh
 
   test:
     needs: build
@@ -157,9 +208,17 @@ jobs:
             target: "address_parse"
             cxxflags: "-DBITCOIN_CORE -DRUST_BITCOIN -DBTCD"
             asan_options: "detect_container_overflow=0"
+          - corpus: "addrv2"
+            target: "addrv2"
+            cxxflags: "-DBITCOIN_CORE -DRUST_BITCOIN -DBTCD"
+            asan_options: "detect_leaks=0:detect_container_overflow=0"
           - corpus: "psbt_parse_clean"
             target: "psbt_parse"
             cxxflags: "-DBITCOIN_CORE -DRUST_BITCOIN -DRUST_PSBT -DBTCD -DNBITCOIN -DLIBWALLY_CORE"
+            asan_options: "detect_leaks=0:detect_container_overflow=0"
+          - corpus: "transaction_eval"
+            target: "transaction_eval"
+            cxxflags: "-DBITCOIN_CORE -DBTCD"
             asan_options: "detect_leaks=0:detect_container_overflow=0"
           - corpus: "kernel_block"
             target: "kernel_block"
@@ -247,7 +306,7 @@ jobs:
 
       - uses: ./.github/actions/setup-test-env
         with:
-          os: ${{ matrix.os }}
+          os: ${{ runner.os }}
           github-sha: ${{ github.sha }}
           github-run-id: ${{ github.run_id }}
 

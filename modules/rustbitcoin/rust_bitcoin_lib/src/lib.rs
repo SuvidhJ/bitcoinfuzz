@@ -45,7 +45,6 @@ pub unsafe extern "C" fn free_c_string(ptr: *mut c_char) {
 pub unsafe extern "C" fn rust_bitcoin_des_block(
     data: *const u8,
     len: usize,
-    _out_len: *mut usize,
 ) -> *mut c_char {
     let data_slice = std::slice::from_raw_parts(data, len);
     let res = deserialize_partial::<Block>(data_slice);

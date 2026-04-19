@@ -131,7 +131,47 @@ def ensure_rust_nightly(quiet: bool):
         if not has_nightly:
             if not quiet:
                 print("Installing Rust nightly toolchain (minimal profile)...")
-            run("rustup toolchain install nightly --profile minimal", quiet=quiet)
+            install_cmd = "rustup toolchain install nightly --profile minimal"
+            max_attempts = 3
+            for attempt in range(1, max_attempts + 1):
+                install_proc = run(
+                    install_cmd,
+                    quiet=quiet,
+                    allow_failure=True,
+                )
+                if install_proc.returncode == 0:
+                    break
+
+                if not quiet:
+                    print(
+                        f"Rust nightly installation attempt {attempt}/{max_attempts} "
+                        "failed; retrying..."
+                    )
+
+                if attempt == max_attempts:
+                    if quiet:
+                        print(install_proc.stdout or "")
+                        print(install_proc.stderr or "")
+                    die("Command failed: rustup toolchain install nightly --profile minimal")
+
+        cargo_probe = run(
+            "rustup run nightly cargo --version",
+            quiet=True,
+            allow_failure=True,
+        )
+        if cargo_probe.returncode != 0:
+            if not quiet:
+                print("Nightly toolchain is missing cargo/rustc components; installing...")
+            component_proc = run(
+                "rustup component add --toolchain nightly cargo rustc",
+                quiet=quiet,
+                allow_failure=True,
+            )
+            if component_proc.returncode != 0:
+                if quiet:
+                    print(component_proc.stdout or "")
+                    print(component_proc.stderr or "")
+                die("Command failed: rustup component add --toolchain nightly cargo rustc")
 
         _RUST_NIGHTLY_READY = True
 
